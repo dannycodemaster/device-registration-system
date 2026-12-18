@@ -1,5 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { createDevice, listDevices } from './api';
+import { listUsers } from '../users/api';
+import type { RegisteredUser } from '../users/types';
 import OwnershipWorkflow from './OwnershipWorkflow';
 import {
   getEffectiveOwner,
@@ -192,6 +194,8 @@ export default function DevicesPage({
   const [isImporting, setIsImporting] = useState(false);
   const [importMessage, setImportMessage] = useState('');
   const [ownerUpdateMessage, setOwnerUpdateMessage] = useState('');
+  const [registeredUsers, setRegisteredUsers] = useState<RegisteredUser[]>([]);
+  const [ownerDirectoryError, setOwnerDirectoryError] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -209,6 +213,25 @@ export default function DevicesPage({
       .finally(() => {
         if (!controller.signal.aborted) {
           setIsLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    listUsers(controller.signal)
+      .then((users) => {
+        setRegisteredUsers(users);
+        setOwnerDirectoryError('');
+      })
+      .catch((caught: unknown) => {
+        if (!controller.signal.aborted) {
+          setOwnerDirectoryError(
+            caught instanceof Error
+              ? caught.message
+              : 'Could not load account names for grouping devices.',
+          );
         }
       });
     return () => controller.abort();
@@ -272,8 +295,44 @@ export default function DevicesPage({
     viewAllDevices,
   ]);
 
+  const groupedDevices = useMemo(() => {
+    const directoryByEmail = new Map(
+      registeredUsers.map((user) => [user.email.trim().toLowerCase(), user]),
+    );
+    const groups = new Map<
+      string,
+      { ownerName: string; ownerEmail: string; devices: RegisteredDevice[] }
+    >();
+
+    for (const device of filteredDevices) {
+      const owner = getEffectiveOwner(device, ownershipState);
+      const ownerEmail = owner.ownerEmail.trim().toLowerCase();
+      const account = directoryByEmail.get(ownerEmail);
+      const ownerName =
+        account?.accountType === 'ORGANIZATION'
+          ? account.organizationName?.trim() || account.name
+          : account?.name || owner.ownerName;
+      const existing = groups.get(ownerEmail);
+      if (existing) {
+        existing.devices.push(device);
+      } else {
+        groups.set(ownerEmail, {
+          ownerName,
+          ownerEmail: owner.ownerEmail,
+          devices: [device],
+        });
+      }
+    }
+
+    return [...groups.values()].sort((left, right) =>
+      left.ownerName.localeCompare(right.ownerName),
+    );
+  }, [filteredDevices, ownershipState, registeredUsers]);
+
   const selectedDevice =
     filteredDevices.find((device) => device.id === selectedDeviceId) ?? null;
+  const shouldGroupDevices =
+    viewAllDevices && !ownerEmailFilter && !isSelfService;
 
   function saveOwnerDetails(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -466,6 +525,89 @@ export default function DevicesPage({
     }
   }
 
+  function renderDeviceTable(
+    tableDevices: RegisteredDevice[],
+    showOwnerColumn: boolean,
+  ) {
+    return (
+      <div className="device-table-wrap">
+        <table className="device-table">
+          <thead>
+            <tr>
+              {(canManage || canExport) && (
+                <th scope="col">
+                  <span className="visually-hidden">Select</span>
+                </th>
+              )}
+              <th scope="col">Device</th>
+              <th scope="col">Registry ID</th>
+              <th scope="col">Identifier</th>
+              {showOwnerColumn && <th scope="col">Owner</th>}
+              <th scope="col">Lifecycle</th>
+              <th scope="col">Verification</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tableDevices.map((device) => {
+              const typeLabel =
+                deviceTypes.find((item) => item.value === device.type)?.label ??
+                'Other';
+              const owner = getEffectiveOwner(device, ownershipState);
+              const verification = getEffectiveStatus(device, ownershipState);
+              const lifecycle = getLifecycleStatus(device, state);
+              return (
+                <tr key={device.id}>
+                  {(canManage || canExport) && (
+                    <td>
+                      <input
+                        aria-label={`Select ${device.brand} ${device.model}`}
+                        checked={selectedIds.has(device.id)}
+                        onChange={() => toggleSelected(device.id)}
+                        type="checkbox"
+                      />
+                    </td>
+                  )}
+                  <td>
+                    <strong>{device.brand} {device.model}</strong>
+                    <small>{typeLabel}</small>
+                  </td>
+                  <td>{device.registryId ?? device.id}</td>
+                  <td>{identifierFor(device)}</td>
+                  {showOwnerColumn && (
+                    <td>
+                      <strong>{owner.ownerName}</strong>
+                      <small>{owner.ownerEmail}</small>
+                    </td>
+                  )}
+                  <td>
+                    <span className={`lifecycle-badge ${lifecycle.toLowerCase()}`}>
+                      {lifecycle.toLowerCase()}
+                    </span>
+                  </td>
+                  <td>
+                    <span className={`verification-badge ${verification.toLowerCase()}`}>
+                      {verification.toLowerCase()}
+                    </span>
+                  </td>
+                  <td>
+                    <button
+                      className="table-action"
+                      onClick={() => setSelectedDeviceId(device.id)}
+                      type="button"
+                    >
+                      View details
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
   return (
     <section aria-labelledby="devices-heading" className="devices-card">
       <div className="section-heading">
@@ -596,6 +738,11 @@ export default function DevicesPage({
           {importMessage}
         </p>
       )}
+      {ownerDirectoryError && shouldGroupDevices && (
+        <p className="form-error list-message" role="alert">
+          {ownerDirectoryError}
+        </p>
+      )}
       {!isLoading && !error && filteredDevices.length === 0 && (
         <div className="empty-state devices-empty">
           <span className="empty-icon" aria-hidden="true">▣</span>
@@ -619,78 +766,25 @@ export default function DevicesPage({
         </div>
       )}
       {!isLoading && !error && filteredDevices.length > 0 && (
-        <div className="device-table-wrap">
-          <table className="device-table">
-            <thead>
-              <tr>
-                {(canManage || canExport) && (
-                  <th scope="col">
-                    <span className="visually-hidden">Select</span>
-                  </th>
-                )}
-                <th scope="col">Device</th>
-                <th scope="col">Registry ID</th>
-                <th scope="col">Identifier</th>
-                <th scope="col">Owner</th>
-                <th scope="col">Lifecycle</th>
-                <th scope="col">Verification</th>
-                <th scope="col">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredDevices.map((device) => {
-                const typeLabel =
-                  deviceTypes.find((item) => item.value === device.type)?.label ??
-                  'Other';
-                const owner = getEffectiveOwner(device, ownershipState);
-                const verification = getEffectiveStatus(device, ownershipState);
-                const lifecycle = getLifecycleStatus(device, state);
-                return (
-                  <tr key={device.id}>
-                    {(canManage || canExport) && (
-                      <td>
-                        <input
-                          aria-label={`Select ${device.brand} ${device.model}`}
-                          checked={selectedIds.has(device.id)}
-                          onChange={() => toggleSelected(device.id)}
-                          type="checkbox"
-                        />
-                      </td>
-                    )}
-                    <td>
-                      <strong>{device.brand} {device.model}</strong>
-                      <small>{typeLabel}</small>
-                    </td>
-                    <td>{device.registryId ?? device.id}</td>
-                    <td>{identifierFor(device)}</td>
-                    <td>
-                      <strong>{owner.ownerName}</strong>
-                      <small>{owner.ownerEmail}</small>
-                    </td>
-                    <td>
-                      <span className={`lifecycle-badge ${lifecycle.toLowerCase()}`}>
-                        {lifecycle.toLowerCase()}
-                      </span>
-                    </td>
-                    <td>
-                      <span className={`verification-badge ${verification.toLowerCase()}`}>
-                        {verification.toLowerCase()}
-                      </span>
-                    </td>
-                    <td>
-                      <button
-                        className="table-action"
-                        onClick={() => setSelectedDeviceId(device.id)}
-                        type="button"
-                      >
-                        View details
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="device-groups">
+          {shouldGroupDevices ? (
+            groupedDevices.map((group) => (
+              <section className="device-owner-group" key={group.ownerEmail}>
+                <div className="device-owner-heading">
+                  <div>
+                    <h3>{group.ownerName}</h3>
+                    <p>{group.ownerEmail}</p>
+                  </div>
+                  <span className="device-count-badge">
+                    {group.devices.length} {group.devices.length === 1 ? 'device' : 'devices'}
+                  </span>
+                </div>
+                {renderDeviceTable(group.devices, false)}
+              </section>
+            ))
+          ) : (
+            renderDeviceTable(filteredDevices, true)
+          )}
         </div>
       )}
 
