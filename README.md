@@ -1,3 +1,6 @@
+<img width="1896" height="912" alt="Screenshot 2026-12-18 123857" src="https://github.com/user-attachments/assets/b3ea212b-2433-441a-9786-f0e7a6c01b13" />
+<img width="1912" height="912" alt="Screenshot 2026-12-18 124152" src="https://github.com/user-attachments/assets/c6c5d153-508c-44fb-ba69-c7b7f92ce3ec" />
+<img width="1905" height="921" alt="Screenshot 2026-12-18 124213" src="https://github.com/user-attachments/assets/153ed683-3aab-4144-a310-bcc884c7f795" />
 # Device Registration & Authorized Tracking System
 
 Foundation for the administration interface and API. GPS tracking and production authentication are not implemented.
